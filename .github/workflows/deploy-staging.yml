@@ -227,11 +227,28 @@ jobs:
             exit 1
           fi
 
+      # The Vercel CLI gives up when a file upload stalls ("fetch failed"
+      # after a 5-minute wait). Retrying the same prebuilt output re-sends only
+      # the files the provider has not stored yet; the build is not repeated.
       - name: Deploy the verified Staging build
-        run: >-
-          bunx vercel@57.0.0 deploy --prebuilt --target=staging
-          --meta "githubCommitSha=${MIGRATED_STAGING_SHA}"
-          --yes --debug --token="$VERCEL_TOKEN"
+        env:
+          DEPLOY_ATTEMPTS: "3"
+          DEPLOY_RETRY_DELAY_SECONDS: "15"
+        run: |
+          set -uo pipefail
+          for attempt in $(seq 1 "${DEPLOY_ATTEMPTS}"); do
+            if bunx vercel@57.0.0 deploy --prebuilt --target=staging \
+              --meta "githubCommitSha=${MIGRATED_STAGING_SHA}" \
+              --yes --token="$VERCEL_TOKEN"; then
+              exit 0
+            fi
+            if [[ "${attempt}" -lt "${DEPLOY_ATTEMPTS}" ]]; then
+              echo "::warning::Vercel deploy attempt ${attempt} failed; retrying the same build in ${DEPLOY_RETRY_DELAY_SECONDS}s."
+              sleep "${DEPLOY_RETRY_DELAY_SECONDS}"
+            fi
+          done
+          echo "Vercel deploy failed after ${DEPLOY_ATTEMPTS} attempts." >&2
+          exit 1
 
       - name: Smoke the Staging alias
         run: |

@@ -139,6 +139,21 @@ describe("CI and deployment workflow contracts", () => {
     expect(verifyBlock).toContain("/api/webhooks/resend");
   });
 
+  it("retries a stalled Staging upload with the same prebuilt output", () => {
+    const workflow = readWorkflow("deploy-staging.yml");
+    const deployStep = workflow.slice(
+      workflow.indexOf("- name: Deploy the verified Staging build"),
+      workflow.indexOf("- name: Smoke the Staging alias")
+    );
+
+    expect(deployStep).toContain('DEPLOY_ATTEMPTS: "3"');
+    expect(deployStep).toContain('DEPLOY_RETRY_DELAY_SECONDS: "15"');
+    expect(deployStep).toContain("vercel@57.0.0 deploy --prebuilt");
+    expect(deployStep).not.toContain("vercel@57.0.0 build");
+    expect(deployStep).not.toContain("--debug");
+    expect(deployStep).toContain("exit 1");
+  });
+
   it("creates a reconciliation PR when main contains Production-only changes", () => {
     const workflow = readWorkflow("prepare-production-release.yml");
 
