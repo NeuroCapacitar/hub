@@ -156,6 +156,7 @@ deve mostrar o estado local mínimo e encaminhar o detalhe externo ao portal.
 - parte falhou => repetir a parte, preservando ETags válidos;
 - complete falhou => não criar nova sessão até consultar estado da atual;
 - player pendente => cron/manual sync;
+- Aula com vídeo enviado e duração 0 => o cron grava a duração a partir de `time`; se a API não informar `time`, conferir o vídeo no portal;
 - vídeo ausente da pasta do Curso no portal => conferir `folder_uuid` na listagem `GET /v1/videos/application`; vídeos movidos com o campo `gallery` ficaram numa pasta não listada e precisam de `moveVideo` com `folder_uuid`;
 - "Minified React error #441" no painel de upload => uma Server Action lançou erro e o Next ocultou a mensagem em produção; investigar o erro no servidor;
 - player com ativo local `failed` => a experiência do Aluno interrompe o polling e oferece suporte; não expor `last_error` do provedor;
@@ -220,6 +221,28 @@ persistida. Link manual pode ser publicado sem duração, mas fica restrito à
 conclusão manual até a duração ser sincronizada. A duração detectada pelo
 player é somente uma proposta para a autoria; ela não substitui a decisão de
 publicação nem a autoridade server-side.
+
+### Duração do vídeo enviado
+
+Para vídeo enviado (`video_external_id` preenchido), o servidor é a fonte da
+duração. `GET /v1/videos/:hash` informa o comprimento convertido em `time`
+(`HH:MM:SS.mmm`); `parseJmvstreamVideoTime` arredonda para segundos inteiros.
+
+- O complete grava a duração lida logo depois do envio. Um vídeo novo zera a
+  duração anterior quando o provedor ainda não informa `time`.
+- `syncJmvstreamLessonPlayer` grava a duração junto com o player pronto. A fila
+  do cron inclui vídeos `ready` cuja Aula em rascunho ainda está com duração 0,
+  o que também recupera Aulas antigas.
+- As duas gravações recalculam a carga horária do Curso na mesma transação, com
+  o lock de publicação do Curso.
+- O salvamento da Aula preserva a duração já persistida quando o vídeo é o
+  mesmo, para que um formulário aberto antes da sincronização não grave 0.
+
+O detector do navegador permanece como proposta para links manuais e para a
+janela anterior à sincronização. Em 2026-11-30 ele se mostrou insuficiente
+como fonte única: o player responde a `jmvplayer-sync` somente com o evento
+`jmvplayerout-ready`, de forma irregular, e alguns vídeos não emitiram nenhum
+evento em mais de 60 segundos, embora o HLS estivesse íntegro.
 
 O comando é documentado na página oficial de eventos do player, marcada pelo próprio provedor como referência antiga; ele deve ser confirmado contra um player real antes de promover uma mudança de versão da integração.
 

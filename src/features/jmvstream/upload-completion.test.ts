@@ -1,12 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { persistCompletion, retryDelete, completeMultipartUpload, markFailed } =
-  vi.hoisted(() => ({
-    persistCompletion: vi.fn(),
-    retryDelete: vi.fn(),
-    completeMultipartUpload: vi.fn(),
-    markFailed: vi.fn(),
-  }));
+const {
+  persistCompletion,
+  retryDelete,
+  completeMultipartUpload,
+  getVideo,
+  markFailed,
+} = vi.hoisted(() => ({
+  persistCompletion: vi.fn(),
+  retryDelete: vi.fn(),
+  completeMultipartUpload: vi.fn(),
+  getVideo: vi.fn(),
+  markFailed: vi.fn(),
+}));
 
 vi.mock("server-only", () => ({}));
 vi.mock("./asset-deletion", () => ({
@@ -22,7 +28,7 @@ vi.mock("./asset-persistence", () => ({
 vi.mock("./auth", () => ({
   getConfiguredJmvstreamClient: async () => ({
     completeMultipartUpload,
-    getVideo: async () => null,
+    getVideo,
   }),
 }));
 vi.mock("./course-folders", () => ({
@@ -55,6 +61,35 @@ describe("replacement upload cleanup", () => {
       playerUrl: "https://player.example/video",
       videoHash,
     }));
+    getVideo.mockResolvedValue(null);
+  });
+
+  it("stores the provider duration when the video is already visible after completion", async () => {
+    getVideo.mockResolvedValue({
+      durationSeconds: 312,
+      folderUuid: null,
+      hash: "video-a",
+      name: "video.mp4",
+      playerUrl: "https://player.example/video",
+      status: "COMPLETED",
+    });
+    persistCompletion.mockResolvedValue([]);
+
+    await completeUpload("video-a");
+
+    expect(persistCompletion).toHaveBeenCalledWith(
+      expect.objectContaining({ durationSeconds: 312, videoHash: "video-a" })
+    );
+  });
+
+  it("leaves the duration unknown while the provider has not exposed the video", async () => {
+    persistCompletion.mockResolvedValue([]);
+
+    await completeUpload("video-a");
+
+    expect(persistCompletion).toHaveBeenCalledWith(
+      expect.objectContaining({ durationSeconds: null })
+    );
   });
 
   it("scopes provider completion failures to the original uploading session", async () => {

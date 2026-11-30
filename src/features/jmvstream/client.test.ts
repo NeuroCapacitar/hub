@@ -6,6 +6,7 @@ import {
   findJmvstreamVideoByHash,
   getJmvstreamThumbnailUrlFromPlayerHtml,
   isJmvstreamJwtUsable,
+  parseJmvstreamVideoTime,
 } from "./client";
 
 const createJsonResponse = (body: unknown, status = 200): Response =>
@@ -341,6 +342,7 @@ describe("JMVStream API client", () => {
 
     await expect(client.listVideos()).resolves.toEqual([
       {
+        durationSeconds: null,
         folderUuid: "folder-uuid",
         hash: "video-hash",
         name: "Aula.mp4",
@@ -365,11 +367,13 @@ describe("JMVStream API client", () => {
         playerSource:
           "https://player.jmvstream.com/e2qGHOjxbs1eIaRI2gzKdr9dp6d5Fj/video-hash",
         status: "COMPLETED",
+        time: "00:05:12.400",
       })
     );
     const client = createClient(fetcher);
 
     await expect(client.getVideo("video-hash")).resolves.toMatchObject({
+      durationSeconds: 312,
       hash: "video-hash",
       status: "COMPLETED",
     });
@@ -377,6 +381,15 @@ describe("JMVStream API client", () => {
       "https://api.jmvstream.com/v1/videos/video-hash",
       expect.objectContaining({ method: "GET" })
     );
+  });
+
+  it("reads the provider video length as whole seconds", () => {
+    expect(parseJmvstreamVideoTime("00:02:23.200")).toBe(143);
+    expect(parseJmvstreamVideoTime("01:00:00.600")).toBe(3601);
+    expect(parseJmvstreamVideoTime("00:00:00.000")).toBeNull();
+    expect(parseJmvstreamVideoTime("2:61:00")).toBeNull();
+    expect(parseJmvstreamVideoTime(143.2)).toBeNull();
+    expect(parseJmvstreamVideoTime(null)).toBeNull();
   });
 
   it("reads the normalized conversion job status by video hash", async () => {
@@ -401,6 +414,7 @@ describe("JMVStream API client", () => {
       findJmvstreamVideoByHash(
         [
           {
+            durationSeconds: null,
             folderUuid: "folder-uuid",
             hash: "video-hash",
             name: "Aula.mp4",
@@ -412,6 +426,7 @@ describe("JMVStream API client", () => {
         "video-hash"
       )
     )?.toEqual({
+      durationSeconds: null,
       folderUuid: "folder-uuid",
       hash: "video-hash",
       name: "Aula.mp4",

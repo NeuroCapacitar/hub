@@ -140,7 +140,7 @@ describe("JMVStream server SQL", () => {
     expect(playerSource).toContain("syncPendingJmvstreamPlayers");
     expect(playerSource).toContain("getPendingJmvstreamPlayerLessons");
     expect(playerSource).toContain("await syncJmvstreamLessonPlayer(lessonId)");
-    expect(persistenceSource).toContain("where upload_status = 'processing'");
+    expect(persistenceSource).toContain("a.upload_status = 'processing'");
   });
 
   it("reconciles each lesson through a focused video lookup and conversion job", async () => {

@@ -12,6 +12,7 @@ import {
   discardJmvstreamUpload,
   getJmvstreamLessonContext,
   getJmvstreamLessonVideo,
+  getPendingJmvstreamPlayerLessons,
   markJmvstreamUploadFailed,
   recordCompletedJmvstreamUpload,
   recordJmvstreamReadyPlayer,
@@ -142,6 +143,7 @@ describe("JMVStream lesson publication boundaries", () => {
   it("preserves the published lesson and upload record when completion finishes after publication", async () => {
     await expect(
       recordCompletedJmvstreamUpload({
+        durationSeconds: 312,
         filename: "video.mp4",
         galleryUuid: "gallery-1",
         jobId: "job-1",
@@ -177,6 +179,7 @@ describe("JMVStream lesson publication boundaries", () => {
     await expect(
       recordJmvstreamReadyPlayer({
         courseId: "course-1",
+        durationSeconds: 312,
         lessonId: "lesson-1",
         playerUrl: "https://player.example/old-video",
         thumbnailUrl: null,
@@ -215,6 +218,7 @@ describe("JMVStream lesson publication boundaries", () => {
     });
     await expect(
       recordCompletedJmvstreamUpload({
+        durationSeconds: 312,
         filename: "video.mp4",
         galleryUuid: "gallery-1",
         jobId: "job-1",
@@ -236,6 +240,91 @@ describe("JMVStream lesson publication boundaries", () => {
         videoHash: "video-1",
       })
     ).resolves.toEqual(["old-asset"]);
+    const lessonUpdate = query.mock.calls.find(([statement]) =>
+      normalizeSql(statement).startsWith("update lessons l")
+    );
+    expect(normalizeSql(lessonUpdate?.[0])).toContain(
+      "video_duration_seconds = $5"
+    );
+    expect(normalizeSql(lessonUpdate?.[0])).toContain(
+      "duration_seconds = $5 + coalesce(l.text_duration_seconds, 0)"
+    );
+    expect(lessonUpdate?.[1]?.[4]).toBe(312);
+    expect(
+      query.mock.calls.some(([statement]) =>
+        normalizeSql(statement).startsWith("update courses set workload_hours")
+      )
+    ).toBe(true);
     expect(query).toHaveBeenCalledWith("commit");
+  });
+
+  it("stores the provider duration with the ready player and recalculates the workload", async () => {
+    query.mockImplementation((sql: string) => ({
+      rows: normalizeSql(sql).includes("for update of l")
+        ? [{ id: "lesson-1" }]
+        : [],
+      rowCount: 1,
+    }));
+    await recordJmvstreamReadyPlayer({
+      courseId: "course-1",
+      durationSeconds: 312,
+      lessonId: "lesson-1",
+      playerUrl: "https://player.example/video-1",
+      thumbnailUrl: null,
+      videoHash: "video-1",
+    });
+    const lessonUpdate = query.mock.calls.find(([statement]) =>
+      normalizeSql(statement).startsWith("update lessons l")
+    );
+    expect(normalizeSql(lessonUpdate?.[0])).toContain(
+      "video_duration_seconds = coalesce($5::integer, l.video_duration_seconds)"
+    );
+    expect(lessonUpdate?.[1]).toEqual([
+      "https://player.example/video-1",
+      "lesson-1",
+      null,
+      "video-1",
+      312,
+    ]);
+    expect(
+      query.mock.calls.some(([statement]) =>
+        normalizeSql(statement).startsWith("update courses set workload_hours")
+      )
+    ).toBe(true);
+    expect(query).toHaveBeenCalledWith("commit");
+  });
+
+  it("keeps the stored duration and workload when the provider reports no length", async () => {
+    query.mockImplementation((sql: string) => ({
+      rows: normalizeSql(sql).includes("for update of l")
+        ? [{ id: "lesson-1" }]
+        : [],
+      rowCount: 1,
+    }));
+    await recordJmvstreamReadyPlayer({
+      courseId: "course-1",
+      durationSeconds: null,
+      lessonId: "lesson-1",
+      playerUrl: "https://player.example/video-1",
+      thumbnailUrl: null,
+      videoHash: "video-1",
+    });
+    expect(
+      query.mock.calls.some(([statement]) =>
+        normalizeSql(statement).startsWith("update courses")
+      )
+    ).toBe(false);
+    expect(query).toHaveBeenCalledWith("commit");
+  });
+
+  it("queues ready videos whose draft lesson still lacks the provider duration", async () => {
+    await getPendingJmvstreamPlayerLessons(20);
+
+    const sql = normalizeSql(query.mock.calls[0]?.[0]);
+    expect(sql).toContain("a.upload_status = 'processing'");
+    expect(sql).toContain("a.upload_status = 'ready'");
+    expect(sql).toContain("cp.status = 'draft'");
+    expect(sql).toContain("l.video_external_id = a.video_hash");
+    expect(sql).toContain("coalesce(l.video_duration_seconds, 0) <= 0");
   });
 });

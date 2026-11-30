@@ -44,7 +44,7 @@ const {
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/db", () => ({ getPool: () => ({ connect, query }) }));
-vi.mock("@/features/courses/server", () => ({
+vi.mock("@/features/courses/workload-recalculation", () => ({
   recalculateCourseWorkloadHoursWithClient,
 }));
 vi.mock("@/features/jmvstream/server", () => ({
