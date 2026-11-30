@@ -231,7 +231,7 @@ jobs:
         run: >-
           bunx vercel@57.0.0 deploy --prebuilt --target=staging
           --meta "githubCommitSha=${MIGRATED_STAGING_SHA}"
-          --yes --token="$VERCEL_TOKEN"
+          --yes --debug --token="$VERCEL_TOKEN"
 
       - name: Smoke the Staging alias
         run: |
