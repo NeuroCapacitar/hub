@@ -23,14 +23,18 @@ import {
   normalizeLessonContentFromForm,
   parseLessonContent,
 } from "@/features/courses/lesson-content";
-import { calculateLessonDurationBreakdown } from "@/features/courses/lesson-duration";
+import {
+  calculateLessonDurationBreakdown,
+  type LessonDurationBreakdown,
+  preserveSyncedVideoDuration,
+} from "@/features/courses/lesson-duration";
 import {
   assertMaxReleaseDelayFitsAccessDuration,
   assertValidReleaseDelayDays,
 } from "@/features/courses/module-content-release";
-import { recalculateCourseWorkloadHoursWithClient } from "@/features/courses/server";
 import { createCourseSlug } from "@/features/courses/slug";
 import { parseCourseWorkloadOverride } from "@/features/courses/workload";
+import { recalculateCourseWorkloadHoursWithClient } from "@/features/courses/workload-recalculation";
 import {
   assertJmvstreamVideoReferenceAvailable,
   isJmvstreamAssetProtected,
@@ -2549,7 +2553,7 @@ export const saveLesson = async ({
     preservedResources: [...previousResources, ...inheritedResources],
   });
 
-  const durationBreakdown = calculateLessonDurationBreakdown({
+  const submittedDuration = calculateLessonDurationBreakdown({
     textDocument: contentJson?.document ?? null,
     videoDurationSeconds: hasVideoContent
       ? readAuthoringNonNegativeInteger(formData, "durationSeconds", 0)
@@ -2569,7 +2573,7 @@ export const saveLesson = async ({
     throw new LessonAuthoringError("Modulo invalido.");
   }
   const description = readString(formData, "description") || null;
-  const values = [
+  const buildLessonValues = (duration: LessonDurationBreakdown) => [
     moduleId,
     module.coursePublicationId,
     title,
@@ -2579,10 +2583,10 @@ export const saveLesson = async ({
     videoEmbedUrl,
     thumbnailUrl,
     contentJson ? JSON.stringify(contentJson) : null,
-    durationBreakdown.totalDurationSeconds,
-    durationBreakdown.videoDurationSeconds,
-    durationBreakdown.textDurationSeconds,
-    durationBreakdown.textWordCount,
+    duration.totalDurationSeconds,
+    duration.videoDurationSeconds,
+    duration.textDurationSeconds,
+    duration.textWordCount,
     sortOrder,
     status,
     isPublished,
@@ -2667,6 +2671,11 @@ export const saveLesson = async ({
       });
 
       if (existingLessonId) {
+        const savedDuration = preserveSyncedVideoDuration({
+          breakdown: submittedDuration,
+          current: currentLesson?.rows[0],
+          videoExternalId,
+        });
         await client.query(
           `
             update lessons
@@ -2690,7 +2699,7 @@ export const saveLesson = async ({
                 updated_at = now()
             where id = $18
           `,
-          [...values, existingLessonId]
+          [...buildLessonValues(savedDuration), existingLessonId]
         );
         const current = currentLesson?.rows[0];
         if (!current) {
@@ -2702,16 +2711,16 @@ export const saveLesson = async ({
           content: Boolean(contentJson),
           contentFingerprint: getContentFingerprint(contentJson),
           description,
-          durationSeconds: durationBreakdown.totalDurationSeconds,
+          durationSeconds: savedDuration.totalDurationSeconds,
           isPublished,
           isRequired,
           moduleId,
           sortOrder,
           status,
-          textDurationSeconds: durationBreakdown.textDurationSeconds,
-          textWordCount: durationBreakdown.textWordCount,
+          textDurationSeconds: savedDuration.textDurationSeconds,
+          textWordCount: savedDuration.textWordCount,
           title,
-          videoDurationSeconds: durationBreakdown.videoDurationSeconds,
+          videoDurationSeconds: savedDuration.videoDurationSeconds,
           videoEmbedUrl,
           videoExternalId,
           videoProvider,
@@ -2780,7 +2789,7 @@ export const saveLesson = async ({
           values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16, $17)
           returning id
         `,
-        values
+        buildLessonValues(submittedDuration)
       );
       const insertedLessonId = inserted.rows[0]?.id;
       if (!insertedLessonId) {
@@ -2790,16 +2799,16 @@ export const saveLesson = async ({
         content: Boolean(contentJson),
         contentFingerprint: getContentFingerprint(contentJson),
         description,
-        durationSeconds: durationBreakdown.totalDurationSeconds,
+        durationSeconds: submittedDuration.totalDurationSeconds,
         isPublished,
         isRequired,
         moduleId,
         sortOrder,
         status,
-        textDurationSeconds: durationBreakdown.textDurationSeconds,
-        textWordCount: durationBreakdown.textWordCount,
+        textDurationSeconds: submittedDuration.textDurationSeconds,
+        textWordCount: submittedDuration.textWordCount,
         title,
-        videoDurationSeconds: durationBreakdown.videoDurationSeconds,
+        videoDurationSeconds: submittedDuration.videoDurationSeconds,
         videoEmbedUrl,
         videoExternalId,
         videoProvider,

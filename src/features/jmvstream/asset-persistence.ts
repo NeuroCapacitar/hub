@@ -1,6 +1,7 @@
 import "server-only";
 import type { PoolClient } from "pg";
 import { getPool } from "@/db";
+import { recalculateCourseWorkloadHoursWithClient } from "@/features/courses/workload-recalculation";
 import {
   isJmvstreamAssetProtected,
   lockJmvstreamVideoLifecycle,
@@ -304,6 +305,7 @@ const mutateUnprotectedJmvstreamAsset = async (
 };
 
 export const recordCompletedJmvstreamUpload = async ({
+  durationSeconds,
   filename,
   galleryUuid,
   jobId,
@@ -318,6 +320,7 @@ export const recordCompletedJmvstreamUpload = async ({
   uploadStatus,
   videoHash,
 }: {
+  durationSeconds: number | null;
   filename: string;
   galleryUuid: string;
   jobId: string | null;
@@ -411,14 +414,18 @@ export const recordCompletedJmvstreamUpload = async ({
       const linked = await client.query(
         `update lessons l
          set video_provider = 'jmvstream', video_external_id = $1,
-             video_embed_url = $3, thumbnail_url = $4, updated_at = now()
+             video_embed_url = $3, thumbnail_url = $4,
+             video_duration_seconds = $5,
+             duration_seconds = $5 + coalesce(l.text_duration_seconds, 0),
+             updated_at = now()
          from course_publications cp
          where l.id = $2 and cp.id = l.course_publication_id and cp.status = 'draft'`,
-        [videoHash, lessonId, playerUrl, thumbnailUrl]
+        [videoHash, lessonId, playerUrl, thumbnailUrl, durationSeconds ?? 0]
       );
       if (linked.rowCount !== 1) {
         throw new Error("A Aula deixou de pertencer a um rascunho editavel.");
       }
+      await recalculateCourseWorkloadHoursWithClient(client, lesson.course_id);
       return supersededAssets.rows.map((supersededAsset) => supersededAsset.id);
     },
   });
@@ -449,12 +456,14 @@ export const getJmvstreamLessonVideo = async (
 
 export const recordJmvstreamReadyPlayer = async ({
   courseId,
+  durationSeconds,
   lessonId,
   playerUrl,
   thumbnailUrl,
   videoHash,
 }: {
   courseId: string;
+  durationSeconds: number | null;
   lessonId: string;
   playerUrl: string;
   thumbnailUrl: string | null;
@@ -466,16 +475,23 @@ export const recordJmvstreamReadyPlayer = async ({
     operation: async (client) => {
       const linked = await client.query(
         `update lessons l
-         set video_embed_url = $1, thumbnail_url = $3, updated_at = now()
+         set video_embed_url = $1, thumbnail_url = $3,
+             video_duration_seconds = coalesce($5::integer, l.video_duration_seconds),
+             duration_seconds = coalesce($5::integer, l.video_duration_seconds)
+               + coalesce(l.text_duration_seconds, 0),
+             updated_at = now()
          from course_publications cp
          where l.id = $2 and cp.id = l.course_publication_id and cp.status = 'draft'
            and l.video_provider = 'jmvstream' and l.video_external_id = $4
            and exists (select 1 from jmvstream_video_assets a
              where a.video_hash = $4 and a.delete_status = 'none')`,
-        [playerUrl, lessonId, thumbnailUrl, videoHash]
+        [playerUrl, lessonId, thumbnailUrl, videoHash, durationSeconds]
       );
       if (linked.rowCount !== 1) {
         throw new Error("O video da Aula mudou durante a sincronizacao.");
+      }
+      if (durationSeconds !== null) {
+        await recalculateCourseWorkloadHoursWithClient(client, courseId);
       }
       await client.query(
         `update jmvstream_video_assets
@@ -491,12 +507,26 @@ export const getPendingJmvstreamPlayerLessons = async (
 ): Promise<string[]> => {
   const { rows } = await getPool().query<{ lesson_id: string }>(
     `
-      select lesson_id
-      from jmvstream_video_assets
-      where upload_status = 'processing'
-        and delete_status = 'none'
-        and lesson_id is not null
-      order by jmvstream_video_assets.updated_at asc
+      select a.lesson_id
+      from jmvstream_video_assets a
+      where a.delete_status = 'none'
+        and a.lesson_id is not null
+        and (
+          a.upload_status = 'processing'
+          or (
+            a.upload_status = 'ready'
+            and exists (
+              select 1
+              from lessons l
+              join course_publications cp on cp.id = l.course_publication_id
+              where l.id = a.lesson_id
+                and cp.status = 'draft'
+                and l.video_external_id = a.video_hash
+                and coalesce(l.video_duration_seconds, 0) <= 0
+            )
+          )
+        )
+      order by a.updated_at asc
       limit $1
     `,
     [limit]

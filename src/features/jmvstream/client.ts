@@ -68,6 +68,7 @@ export interface JmvstreamFolderResponse {
 }
 
 interface JmvstreamVideoResponse {
+  durationSeconds: number | null;
   folderUuid: string | null;
   hash: string;
   name: string;
@@ -87,6 +88,9 @@ const JMVSTREAM_PLAYER_HOSTNAME = "player.jmvstream.com";
 const JMVSTREAM_THUMBNAIL_HOSTNAME = "cdn.vod.br1.jmvstream.com";
 const JWT_REFRESH_WINDOW_SECONDS = 60;
 const OD_PLAN_ID_PATTERN = /^OD-(\d+)$/i;
+const VIDEO_TIME_PATTERN = /^(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)$/;
+const SECONDS_PER_MINUTE = 60;
+const SECONDS_PER_HOUR = 3600;
 
 const readString = (value: unknown): string | null =>
   typeof value === "string" && value.trim().length > 0 ? value : null;
@@ -254,6 +258,25 @@ export const findJmvstreamFolderByUuid = (
   }
 
   return null;
+};
+
+// The provider reports the converted video length as "HH:MM:SS.mmm".
+export const parseJmvstreamVideoTime = (value: unknown): number | null => {
+  const match =
+    typeof value === "string" ? value.trim().match(VIDEO_TIME_PATTERN) : null;
+
+  if (!match) {
+    return null;
+  }
+
+  const [, hours = "0", minutes = "0", seconds = "0"] = match;
+  const totalSeconds = Math.round(
+    Number(hours) * SECONDS_PER_HOUR +
+      Number(minutes) * SECONDS_PER_MINUTE +
+      Number(seconds)
+  );
+
+  return totalSeconds > 0 ? totalSeconds : null;
 };
 
 export const findJmvstreamVideoByHash = (
@@ -491,6 +514,7 @@ const parseVideoResponse = (value: unknown): JmvstreamVideoResponse => {
   }
 
   return {
+    durationSeconds: parseJmvstreamVideoTime(value.time),
     folderUuid: readString(value.folder_uuid),
     hash: requireString(value.hash, "hash"),
     name: readString(value.name) ?? "Sem nome",

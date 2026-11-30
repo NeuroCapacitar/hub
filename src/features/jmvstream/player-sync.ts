@@ -105,6 +105,7 @@ export const syncJmvstreamLessonPlayer = async (
   const thumbnailUrl = await resolveJmvstreamPlayerThumbnailUrl(playerUrl);
   await recordJmvstreamReadyPlayer({
     courseId,
+    durationSeconds: video?.durationSeconds ?? null,
     lessonId,
     playerUrl,
     thumbnailUrl,

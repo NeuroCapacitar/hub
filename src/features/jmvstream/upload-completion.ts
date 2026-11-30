@@ -90,6 +90,7 @@ export const completeJmvstreamUpload = async ({
   const thumbnailUrl = await resolveJmvstreamPlayerThumbnailUrl(playerUrl);
   const uploadStatus = playerUrl ? "ready" : "processing";
   const supersededAssetIds = await recordCompletedJmvstreamUpload({
+    durationSeconds: syncedVideo?.durationSeconds ?? null,
     filename,
     galleryUuid,
     jobId: response.jobId,

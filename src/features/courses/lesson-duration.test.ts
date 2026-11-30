@@ -4,6 +4,7 @@ import {
   calculateLessonDurationBreakdown,
   countTextWords,
   estimateReadingDurationSeconds,
+  preserveSyncedVideoDuration,
 } from "./lesson-duration";
 
 const document: ProseMirrorJson = {
@@ -50,5 +51,63 @@ describe("lesson duration estimation", () => {
       totalDurationSeconds: 128,
       videoDurationSeconds: 125,
     });
+  });
+});
+
+describe("synced JMVStream video duration", () => {
+  const submitted = {
+    textDurationSeconds: 30,
+    textWordCount: 130,
+    totalDurationSeconds: 30,
+    videoDurationSeconds: 0,
+  };
+
+  it("keeps the stored provider length when a stale form submits zero", () => {
+    expect(
+      preserveSyncedVideoDuration({
+        breakdown: submitted,
+        current: { video_duration_seconds: 312, video_external_id: "video-1" },
+        videoExternalId: "video-1",
+      })
+    ).toEqual({
+      textDurationSeconds: 30,
+      textWordCount: 130,
+      totalDurationSeconds: 342,
+      videoDurationSeconds: 312,
+    });
+  });
+
+  it("uses the submitted length when the Lesson changes video", () => {
+    expect(
+      preserveSyncedVideoDuration({
+        breakdown: submitted,
+        current: { video_duration_seconds: 312, video_external_id: "video-1" },
+        videoExternalId: "video-2",
+      })
+    ).toBe(submitted);
+  });
+
+  it("uses the submitted length before any sync and for manual links", () => {
+    expect(
+      preserveSyncedVideoDuration({
+        breakdown: submitted,
+        current: { video_duration_seconds: 0, video_external_id: "video-1" },
+        videoExternalId: "video-1",
+      })
+    ).toBe(submitted);
+    expect(
+      preserveSyncedVideoDuration({
+        breakdown: submitted,
+        current: { video_duration_seconds: 312, video_external_id: null },
+        videoExternalId: null,
+      })
+    ).toBe(submitted);
+    expect(
+      preserveSyncedVideoDuration({
+        breakdown: submitted,
+        current: undefined,
+        videoExternalId: "video-1",
+      })
+    ).toBe(submitted);
   });
 });

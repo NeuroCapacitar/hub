@@ -57,6 +57,37 @@ export const calculateLessonDurationBreakdown = ({
   };
 };
 
+/**
+ * The server stores the provider-reported length of an uploaded JMVStream
+ * video. A form submitted from a page loaded before that sync carries a stale
+ * value, so the stored length wins while the Lesson keeps the same video.
+ */
+export const preserveSyncedVideoDuration = ({
+  breakdown,
+  current,
+  videoExternalId,
+}: {
+  breakdown: LessonDurationBreakdown;
+  current:
+    | { video_duration_seconds: number; video_external_id: string | null }
+    | undefined;
+  videoExternalId: string | null;
+}): LessonDurationBreakdown => {
+  const storedSeconds = current?.video_duration_seconds ?? 0;
+  const keepsSameVideo =
+    Boolean(videoExternalId) && current?.video_external_id === videoExternalId;
+
+  if (!keepsSameVideo || storedSeconds <= 0) {
+    return breakdown;
+  }
+
+  return {
+    ...breakdown,
+    totalDurationSeconds: storedSeconds + breakdown.textDurationSeconds,
+    videoDurationSeconds: storedSeconds,
+  };
+};
+
 const collectText = (
   node: ProseMirrorJson | undefined,
   textParts: string[]
