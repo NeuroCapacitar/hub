@@ -15,6 +15,7 @@ const dependencies = vi.hoisted(() => ({
     onDragOver: undefined as ((event: unknown) => void) | undefined,
     onDragStart: undefined as ((event: unknown) => void) | undefined,
   },
+  refresh: vi.fn(),
   reorderLessons: vi.fn(),
   reorderModules: vi.fn(),
   toastError: vi.fn(),
@@ -75,6 +76,9 @@ vi.mock("@dnd-kit/utilities", () => ({
   CSS: { Transform: { toString: vi.fn(() => undefined) } },
 }));
 vi.mock("@hugeicons/react", () => ({ HugeiconsIcon: () => null }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: dependencies.refresh }),
+}));
 vi.mock("sonner", () => ({ toast: { error: dependencies.toastError } }));
 vi.mock("@/features/admin/actions", () => ({
   reorderLessonsAction: dependencies.reorderLessons,
@@ -621,5 +625,167 @@ describe("CourseBuilderClient editability", () => {
         .querySelector('[data-module-toggle="module-1"]')
         ?.getAttribute("aria-expanded")
     ).toBe("true");
+  });
+
+  describe("order persistence", () => {
+    const lessonA = {
+      id: "lesson-a",
+      moduleId: moduleData.id,
+      sortOrder: 1,
+      title: "Aula A",
+    } as AdminLesson;
+    const lessonB = {
+      id: "lesson-b",
+      moduleId: moduleData.id,
+      sortOrder: 2,
+      title: "Aula B",
+    } as AdminLesson;
+    const lessonEvent = (id: string) => ({
+      data: { current: { type: "lesson" } },
+      id,
+    });
+    const moduleEvent = (id: string) => ({
+      data: { current: { type: "module" } },
+      id,
+    });
+
+    const renderLessons = () => {
+      act(() => {
+        root.render(
+          <CourseBuilderClient
+            course={course}
+            editable
+            initialLessons={[lessonA, lessonB]}
+            initialModules={[moduleData]}
+            renderLesson={(currentLesson) => (
+              <span data-lesson={currentLesson.id}>{currentLesson.title}</span>
+            )}
+            renderModule={() => null}
+          />
+        );
+      });
+    };
+    const renderedLessonIds = (): (string | null)[] =>
+      [...container.querySelectorAll("[data-lesson]")].map((element) =>
+        element.getAttribute("data-lesson")
+      );
+
+    const dragLessonAOverB = async () => {
+      act(() => {
+        dependencies.dndHandlers.onDragStart?.({
+          active: { ...lessonEvent(lessonA.id), rect: { current: {} } },
+        });
+      });
+      act(() => {
+        dependencies.dndHandlers.onDragOver?.({
+          active: lessonEvent(lessonA.id),
+          over: lessonEvent(lessonB.id),
+        });
+      });
+      // After the live move the dragged lesson sits under the pointer, so
+      // dnd-kit reports the lesson itself as the drop target.
+      await act(async () => {
+        dependencies.dndHandlers.onDragEnd?.({
+          active: lessonEvent(lessonA.id),
+          over: lessonEvent(lessonA.id),
+        });
+        await Promise.resolve();
+      });
+    };
+
+    it("saves an in-module lesson move even when it is dropped over itself", async () => {
+      renderLessons();
+
+      await dragLessonAOverB();
+
+      expect(renderedLessonIds()).toEqual([lessonB.id, lessonA.id]);
+      expect(dependencies.reorderLessons).toHaveBeenCalledWith(course.id, [
+        {
+          lessonIds: [lessonB.id, lessonA.id],
+          moduleId: moduleData.id,
+          previousLessonIds: [lessonA.id, lessonB.id],
+        },
+      ]);
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        "Ordem salva."
+      );
+    });
+
+    it("does not save a lesson dropped back where it started", async () => {
+      renderLessons();
+
+      act(() => {
+        dependencies.dndHandlers.onDragStart?.({
+          active: { ...lessonEvent(lessonA.id), rect: { current: {} } },
+        });
+      });
+      await act(async () => {
+        dependencies.dndHandlers.onDragEnd?.({
+          active: lessonEvent(lessonA.id),
+          over: lessonEvent(lessonA.id),
+        });
+        await Promise.resolve();
+      });
+
+      expect(dependencies.reorderLessons).not.toHaveBeenCalled();
+    });
+
+    it("restores the previous order and reloads when another tab changed it", async () => {
+      dependencies.reorderLessons.mockResolvedValue({
+        message: "A ordem mudou.",
+        ok: false,
+        reason: "stale",
+      });
+      renderLessons();
+
+      await dragLessonAOverB();
+
+      expect(renderedLessonIds()).toEqual([lessonA.id, lessonB.id]);
+      expect(dependencies.toastError).toHaveBeenCalledWith("A ordem mudou.");
+      expect(dependencies.refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it("restores the previous order without reloading on a save failure", async () => {
+      dependencies.reorderLessons.mockResolvedValue({
+        message: "Falhou.",
+        ok: false,
+        reason: "failed",
+      });
+      renderLessons();
+
+      await dragLessonAOverB();
+
+      expect(renderedLessonIds()).toEqual([lessonA.id, lessonB.id]);
+      expect(dependencies.refresh).not.toHaveBeenCalled();
+    });
+
+    it("sends the module order seen when the drag started", async () => {
+      act(() => {
+        root.render(
+          <CourseBuilderClient
+            course={course}
+            editable
+            initialLessons={[]}
+            initialModules={[moduleData, secondModule]}
+            renderLesson={() => null}
+            renderModule={(currentModule) => <div>{currentModule.title}</div>}
+          />
+        );
+      });
+
+      await act(async () => {
+        dependencies.dndHandlers.onDragEnd?.({
+          active: moduleEvent(secondModule.id),
+          over: moduleEvent(moduleData.id),
+        });
+        await Promise.resolve();
+      });
+
+      expect(dependencies.reorderModules).toHaveBeenCalledWith(
+        course.id,
+        [secondModule.id, moduleData.id],
+        [moduleData.id, secondModule.id]
+      );
+    });
   });
 });
