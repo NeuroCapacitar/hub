@@ -135,7 +135,11 @@ O Git Integration não publica `staging` diretamente: `vercel.json` desabilita
 esse caminho para impedir que o deploy corra junto com as migrations. O
 workflow GitHub usa Vercel CLI para publicar o Custom Environment `staging`
 depois dos gates do banco. Ele grava `MIGRATED_STAGING_SHA` no metadata do
-deployment como `githubCommitSha`. O verificador de release usa a Vercel CLI
+deployment como `githubCommitSha`. A CLI desiste quando um upload de arquivo
+trava (`fetch failed` após cinco minutos), então o step repete o
+`vercel deploy --prebuilt` até três vezes, com 15 segundos de intervalo, sobre
+o mesmo build; cada tentativa reenvia apenas os arquivos que a Vercel ainda não
+recebeu. O verificador de release usa a Vercel CLI
 para confirmar que o alias estável aponta para um deployment pronto com esse
 SHA exato. O Git Integration cria a build Production quando o workflow avança
 `main`. Feature branches não geram previews automáticos porque
