@@ -48,22 +48,8 @@ type CourseData = AdminCourse;
 type ModuleData = AdminModule;
 type LessonData = AdminLesson;
 
-const SAVED_NOTICE_DURATION_MS = 2500;
 const REORDER_UNEXPECTED_FAILURE_MESSAGE =
   "Não foi possível salvar a nova ordem. Tente novamente.";
-
-const getReorderStatusMessage = ({
-  isPending,
-  isSavedNoticeVisible,
-}: {
-  isPending: boolean;
-  isSavedNoticeVisible: boolean;
-}): string => {
-  if (isPending) {
-    return "Salvando ordem…";
-  }
-  return isSavedNoticeVisible ? "Ordem salva." : "";
-};
 
 export interface CourseBuilderModuleRenderState {
   contentId: string;
@@ -221,27 +207,10 @@ export function CourseBuilderClient({
   );
   const hasInitializedModuleExpansion = useRef(initialModules.length > 0);
   const [isPending, startTransition] = useTransition();
-  const [isSavedNoticeVisible, setIsSavedNoticeVisible] = useState(false);
-  const savedNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null
-  );
   const router = useRouter();
-  const reorderStatusMessage = getReorderStatusMessage({
-    isPending,
-    isSavedNoticeVisible,
-  });
   const areAllModulesExpanded =
     modules.length > 0 &&
     modules.every((moduleData) => expandedModuleIds.has(moduleData.id));
-
-  useEffect(
-    () => () => {
-      if (savedNoticeTimeoutRef.current) {
-        clearTimeout(savedNoticeTimeoutRef.current);
-      }
-    },
-    []
-  );
 
   useEffect(() => {
     setModules(initialModules);
@@ -418,37 +387,26 @@ export function CourseBuilderClient({
     });
   }
 
-  function showSavedNotice() {
-    if (savedNoticeTimeoutRef.current) {
-      clearTimeout(savedNoticeTimeoutRef.current);
-    }
-    setIsSavedNoticeVisible(true);
-    savedNoticeTimeoutRef.current = setTimeout(() => {
-      setIsSavedNoticeVisible(false);
-      savedNoticeTimeoutRef.current = null;
-    }, SAVED_NOTICE_DURATION_MS);
-  }
-
   function saveReorder(
     save: () => Promise<CourseContentReorderResult>,
     restorePreviousOrder: () => void
   ) {
-    setIsSavedNoticeVisible(false);
+    const toastId = toast.loading("Salvando ordem…");
     startTransition(async () => {
       try {
         const result = await save();
         if (result.ok) {
-          showSavedNotice();
+          toast.success("Ordem do curso atualizada.", { id: toastId });
           return;
         }
         restorePreviousOrder();
-        toast.error(result.message);
+        toast.error(result.message, { id: toastId });
         if (result.reason === "stale") {
           router.refresh();
         }
       } catch {
         restorePreviousOrder();
-        toast.error(REORDER_UNEXPECTED_FAILURE_MESSAGE);
+        toast.error(REORDER_UNEXPECTED_FAILURE_MESSAGE, { id: toastId });
       }
     });
   }
@@ -564,15 +522,6 @@ export function CourseBuilderClient({
       sensors={sensors}
     >
       <div className="flex flex-col gap-4">
-        <p
-          aria-live="polite"
-          className={
-            reorderStatusMessage ? "text-muted-foreground text-sm" : "sr-only"
-          }
-          role="status"
-        >
-          {reorderStatusMessage}
-        </p>
         {toolbar || modules.length > 1 ? (
           <div className="flex flex-wrap items-center justify-end gap-2 border-border/60 border-b pb-2">
             <div className="flex flex-wrap items-center gap-2">
