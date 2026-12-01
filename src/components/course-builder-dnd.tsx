@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  closestCenter,
   DndContext,
   type DragEndEvent,
   type DragOverEvent,
@@ -18,6 +17,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { Menu01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useRouter } from "next/navigation";
 import type React from "react";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -26,12 +26,16 @@ import {
   reorderLessonsAction,
   reorderModulesAction,
 } from "@/features/admin/actions";
+import type { CourseContentReorderResult } from "@/features/admin/course-content-reorder";
 import type {
   AdminCourse,
   AdminLesson,
   AdminModule,
 } from "@/features/admin/server";
-import { getAffectedLessonReorderGroups } from "./course-builder-reorder";
+import {
+  courseBuilderCollisionDetection,
+  getAffectedLessonReorderGroups,
+} from "./course-builder-reorder";
 import {
   createSortableAccessibility,
   getSortableDropPlacement,
@@ -43,6 +47,23 @@ import { SortableItem } from "./sortable-list";
 type CourseData = AdminCourse;
 type ModuleData = AdminModule;
 type LessonData = AdminLesson;
+
+const SAVED_NOTICE_DURATION_MS = 2500;
+const REORDER_UNEXPECTED_FAILURE_MESSAGE =
+  "Não foi possível salvar a nova ordem. Tente novamente.";
+
+const getReorderStatusMessage = ({
+  isPending,
+  isSavedNoticeVisible,
+}: {
+  isPending: boolean;
+  isSavedNoticeVisible: boolean;
+}): string => {
+  if (isPending) {
+    return "Salvando ordem…";
+  }
+  return isSavedNoticeVisible ? "Ordem salva." : "";
+};
 
 export interface CourseBuilderModuleRenderState {
   contentId: string;
@@ -200,9 +221,27 @@ export function CourseBuilderClient({
   );
   const hasInitializedModuleExpansion = useRef(initialModules.length > 0);
   const [isPending, startTransition] = useTransition();
+  const [isSavedNoticeVisible, setIsSavedNoticeVisible] = useState(false);
+  const savedNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const router = useRouter();
+  const reorderStatusMessage = getReorderStatusMessage({
+    isPending,
+    isSavedNoticeVisible,
+  });
   const areAllModulesExpanded =
     modules.length > 0 &&
     modules.every((moduleData) => expandedModuleIds.has(moduleData.id));
+
+  useEffect(
+    () => () => {
+      if (savedNoticeTimeoutRef.current) {
+        clearTimeout(savedNoticeTimeoutRef.current);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     setModules(initialModules);
@@ -379,76 +418,81 @@ export function CourseBuilderClient({
     });
   }
 
-  function handleModuleDragEnd(
-    activeId: string | number,
-    overId: string | number
-  ) {
-    const oldIndex = modules.findIndex((m) => m.id === activeId);
-    const newIndex = modules.findIndex((m) => m.id === overId);
-
-    if (oldIndex !== -1 && newIndex !== -1) {
-      const newModules = arrayMove(modules, oldIndex, newIndex);
-      setModules(newModules);
-      startTransition(async () => {
-        try {
-          const result = await reorderModulesAction(
-            course.id,
-            newModules.map((moduleData) => moduleData.id)
-          );
-          if (!result.ok) {
-            setModules(initialModules);
-            toast.error(result.message);
-          }
-        } catch {
-          setModules(initialModules);
-          toast.error("Não foi possível salvar a nova ordem. Tente novamente.");
-        }
-      });
+  function showSavedNotice() {
+    if (savedNoticeTimeoutRef.current) {
+      clearTimeout(savedNoticeTimeoutRef.current);
     }
+    setIsSavedNoticeVisible(true);
+    savedNoticeTimeoutRef.current = setTimeout(() => {
+      setIsSavedNoticeVisible(false);
+      savedNoticeTimeoutRef.current = null;
+    }, SAVED_NOTICE_DURATION_MS);
   }
 
-  function persistLessonReorder(activeLessonId: string) {
+  function saveReorder(
+    save: () => Promise<CourseContentReorderResult>,
+    restorePreviousOrder: () => void
+  ) {
+    setIsSavedNoticeVisible(false);
+    startTransition(async () => {
+      try {
+        const result = await save();
+        if (result.ok) {
+          showSavedNotice();
+          return;
+        }
+        restorePreviousOrder();
+        toast.error(result.message);
+        if (result.reason === "stale") {
+          router.refresh();
+        }
+      } catch {
+        restorePreviousOrder();
+        toast.error(REORDER_UNEXPECTED_FAILURE_MESSAGE);
+      }
+    });
+  }
+
+  function handleModuleDragEnd(activeId: string, overId: string) {
+    const previousModules = modules;
+    const oldIndex = previousModules.findIndex((m) => m.id === activeId);
+    const newIndex = previousModules.findIndex((m) => m.id === overId);
+
+    if (oldIndex === -1 || newIndex === -1 || oldIndex === newIndex) {
+      return;
+    }
+
+    const newModules = arrayMove(previousModules, oldIndex, newIndex);
+    setModules(newModules);
+    saveReorder(
+      () =>
+        reorderModulesAction(
+          course.id,
+          newModules.map((moduleData) => moduleData.id),
+          previousModules.map((moduleData) => moduleData.id)
+        ),
+      () => setModules(previousModules)
+    );
+  }
+
+  function handleLessonDragEnd(
+    activeLessonId: string,
+    previousLessons: LessonData[]
+  ) {
     const reorderGroups = getAffectedLessonReorderGroups({
       activeLessonId,
       currentLessons: lessons,
-      initialLessons,
+      previousLessons,
     });
 
     if (reorderGroups.length === 0) {
       return;
     }
 
-    startTransition(async () => {
-      try {
-        const result = await reorderLessonsAction(course.id, reorderGroups);
-        if (!result.ok) {
-          setLessons(initialLessons);
-          toast.error(result.message);
-        }
-      } catch {
-        setLessons(initialLessons);
-        toast.error("Não foi possível salvar a nova ordem. Tente novamente.");
-      }
-    });
-  }
-
-  function handleLessonDragEnd(
-    activeId: string | number,
-    overId: string | number
-  ) {
-    const finalLesson = lessons.find((l) => l.id === activeId);
-    if (!finalLesson) {
-      return;
-    }
-
-    if (activeId === overId) {
-      const originalLesson = initialLessons.find((l) => l.id === activeId);
-      if (originalLesson && originalLesson.moduleId !== finalLesson.moduleId) {
-        persistLessonReorder(finalLesson.id);
-      }
-    } else {
-      persistLessonReorder(finalLesson.id);
-    }
+    saveReorder(
+      () => reorderLessonsAction(course.id, reorderGroups),
+      () => setLessons(previousLessons)
+    );
   }
 
   function handleDragEnd(event: DragEndEvent) {
@@ -468,6 +512,7 @@ export function CourseBuilderClient({
       handleDragCancel();
       return;
     }
+    const previousLessons = dragSnapshotRef.current?.lessons ?? lessons;
     dragOverRef.current = null;
     setDropPreview(null);
     dragSnapshotRef.current = null;
@@ -479,11 +524,9 @@ export function CourseBuilderClient({
     const type = active.data.current?.type;
 
     if (type === "module") {
-      if (active.id !== over.id) {
-        handleModuleDragEnd(active.id, over.id);
-      }
+      handleModuleDragEnd(String(active.id), String(over.id));
     } else if (type === "lesson") {
-      handleLessonDragEnd(active.id, over.id);
+      handleLessonDragEnd(String(active.id), previousLessons);
     }
   }
 
@@ -512,7 +555,7 @@ export function CourseBuilderClient({
   return (
     <DndContext
       accessibility={accessibility}
-      collisionDetection={closestCenter}
+      collisionDetection={courseBuilderCollisionDetection}
       id="course-builder-dnd"
       onDragCancel={handleDragCancel}
       onDragEnd={handleDragEnd}
@@ -521,15 +564,15 @@ export function CourseBuilderClient({
       sensors={sensors}
     >
       <div className="flex flex-col gap-4">
-        {isPending ? (
-          <p
-            aria-live="polite"
-            className="text-muted-foreground text-sm"
-            role="status"
-          >
-            Salvando ordem…
-          </p>
-        ) : null}
+        <p
+          aria-live="polite"
+          className={
+            reorderStatusMessage ? "text-muted-foreground text-sm" : "sr-only"
+          }
+          role="status"
+        >
+          {reorderStatusMessage}
+        </p>
         {toolbar || modules.length > 1 ? (
           <div className="flex flex-wrap items-center justify-end gap-2 border-border/60 border-b pb-2">
             <div className="flex flex-wrap items-center gap-2">

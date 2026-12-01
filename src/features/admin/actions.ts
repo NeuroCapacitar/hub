@@ -34,6 +34,14 @@ import {
   saveAndPublishCertificateTemplate,
 } from "@/features/admin/certificate-template-actions";
 import {
+  type CourseContentReorderResult,
+  hasExactlyTheSameIds,
+  type LessonReorderGroup,
+  parseLessonReorderGroups,
+  reorderDraftLessons,
+  reorderDraftModules,
+} from "@/features/admin/course-content-reorder";
+import {
   parseAdjustEnrollmentExpirationInput,
   parseEnrollmentAccessInput,
   parseExpirationDateSelection,
@@ -172,67 +180,10 @@ const getAuditChanges = (
 const truncateAuditText = (value: string | null): string | null =>
   value && value.length > 500 ? `${value.slice(0, 500)}…` : value;
 
-export interface LessonReorderGroup {
-  lessonIds: string[];
-  moduleId: string;
-}
-
-export type CourseContentReorderResult =
-  | { ok: true }
-  | { message: string; ok: false };
-
 const REORDER_FAILURE_MESSAGE =
-  "Nao foi possivel salvar a nova ordem. Tente novamente.";
-const MAX_POSTGRES_INTEGER = 2_147_483_647;
-
-const hasExactlyTheSameIds = (
-  actualIds: string[],
-  expectedIds: string[]
-): boolean =>
-  actualIds.length === expectedIds.length &&
-  new Set(actualIds).size === actualIds.length &&
-  actualIds.every((id) => expectedIds.includes(id));
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === "object" && !Array.isArray(value);
-
-const parseLessonReorderGroups = (value: unknown): LessonReorderGroup[] => {
-  if (!Array.isArray(value)) {
-    throw new Error("Invalid lesson order.");
-  }
-
-  return value.map((group, index) => {
-    if (!isRecord(group)) {
-      throw new Error("Invalid lesson order.");
-    }
-
-    return {
-      lessonIds: parseAuthoringUuidList(
-        group.lessonIds,
-        `reorderGroups[${index}].lessonIds`
-      ),
-      moduleId: parseAuthoringUuid(
-        group.moduleId,
-        `reorderGroups[${index}].moduleId`
-      ),
-    };
-  });
-};
-
-const getTemporaryPositiveOrderBase = (
-  currentOrders: readonly number[],
-  itemCount: number
-): number => {
-  const currentMaximum = currentOrders.reduce(
-    (maximum, order) => Math.max(maximum, order),
-    0
-  );
-  const base = currentMaximum + itemCount + 1;
-  if (base + Math.max(0, itemCount - 1) > MAX_POSTGRES_INTEGER) {
-    throw new Error("A ordem do conteúdo excede o limite suportado.");
-  }
-  return base;
-};
+  "Não foi possível salvar a nova ordem. Tente novamente.";
+const REORDER_STALE_MESSAGE =
+  "A ordem deste curso mudou em outra aba ou por outra pessoa. Carregamos a ordem atual; refaça a alteração se ainda for necessária.";
 
 const getActionCorrelationId = async (): Promise<string> =>
   createCorrelationId((await headers()).get(CORRELATION_ID_HEADER));
@@ -1542,7 +1493,8 @@ export const enableCertificateForCourseAction = async (
 
 export const reorderModulesAction = async (
   courseId: string,
-  orderedModuleIds: string[]
+  orderedModuleIds: string[],
+  previousModuleIds: string[]
 ): Promise<CourseContentReorderResult> => {
   const correlationId = await getActionCorrelationId();
 
@@ -1552,7 +1504,11 @@ export const reorderModulesAction = async (
       orderedModuleIds,
       "orderedModuleIds"
     );
-    await observeOperation({
+    const normalizedPreviousModuleIds = parseAuthoringUuidList(
+      previousModuleIds,
+      "previousModuleIds"
+    );
+    const outcome = await observeOperation({
       aggregateId: normalizedCourseId,
       correlationId,
       execute: async () => {
@@ -1561,70 +1517,23 @@ export const reorderModulesAction = async (
         try {
           await client.query("BEGIN");
           await lockCourseContentRelease(client, normalizedCourseId);
-          const expectedModules = await client.query<{
-            id: string;
-            sort_order: number;
-            title: string;
-          }>(
-            `
-              select m.id, m.title, m.sort_order
-              from modules m
-              inner join course_publications cp on cp.id = m.course_publication_id
-              where m.course_id = $1 and cp.status = 'draft'
-              order by m.sort_order
-              for update
-            `,
-            [normalizedCourseId]
-          );
-
-          if (
-            !hasExactlyTheSameIds(
-              normalizedOrderedModuleIds,
-              expectedModules.rows.map((module) => module.id)
-            )
-          ) {
-            throw new Error("Invalid module order.");
+          const result = await reorderDraftModules(client, {
+            courseId: normalizedCourseId,
+            orderedModuleIds: normalizedOrderedModuleIds,
+            previousModuleIds: normalizedPreviousModuleIds,
+          });
+          if (result.status === "stale") {
+            await rollbackTransaction(client);
+            return result;
           }
 
-          const temporaryOrderBase = getTemporaryPositiveOrderBase(
-            expectedModules.rows.map((module) => module.sort_order),
-            normalizedOrderedModuleIds.length
-          );
-          for (let i = 0; i < normalizedOrderedModuleIds.length; i++) {
-            await client.query(
-              "update modules set sort_order = $1 where id = $2 and course_id = $3",
-              [
-                temporaryOrderBase + i,
-                normalizedOrderedModuleIds[i],
-                normalizedCourseId,
-              ]
-            );
-          }
-
-          for (let i = 0; i < normalizedOrderedModuleIds.length; i++) {
-            await client.query(
-              "update modules set sort_order = $1, updated_at = now() where id = $2 and course_id = $3",
-              [i + 1, normalizedOrderedModuleIds[i], normalizedCourseId]
-            );
-          }
-
-          const moduleTitleById = new Map(
-            expectedModules.rows.map((module) => [module.id, module.title])
-          );
           await audit({
             action: "modules.reordered",
             actorUserId: session.user.id,
             client,
             metadata: {
               changes: {
-                order: {
-                  after: normalizedOrderedModuleIds.map(
-                    (moduleId) => moduleTitleById.get(moduleId) ?? moduleId
-                  ),
-                  before: [...expectedModules.rows]
-                    .sort((left, right) => left.sort_order - right.sort_order)
-                    .map((module) => module.title),
-                },
+                order: { after: result.after, before: result.before },
               },
               targetLabelAfter: "Conteúdo do Curso",
             },
@@ -1633,6 +1542,7 @@ export const reorderModulesAction = async (
           });
           await client.query("COMMIT");
           revalidateAdmin();
+          return result;
         } catch (error) {
           await rollbackTransaction(client);
           throw error;
@@ -1644,9 +1554,11 @@ export const reorderModulesAction = async (
       operation: "course_content.reorder_modules",
       provider: "database",
     });
-    return { ok: true };
+    return outcome.status === "stale"
+      ? { message: REORDER_STALE_MESSAGE, ok: false, reason: "stale" }
+      : { ok: true };
   } catch {
-    return { message: REORDER_FAILURE_MESSAGE, ok: false };
+    return { message: REORDER_FAILURE_MESSAGE, ok: false, reason: "failed" };
   }
 };
 
@@ -1659,7 +1571,7 @@ export const reorderLessonsAction = async (
   try {
     const normalizedCourseId = parseAuthoringUuid(courseId, "courseId");
     const normalizedReorderGroups = parseLessonReorderGroups(reorderGroups);
-    await observeOperation({
+    const outcome = await observeOperation({
       aggregateId: normalizedCourseId,
       correlationId,
       execute: async () => {
@@ -1668,121 +1580,22 @@ export const reorderLessonsAction = async (
         try {
           await client.query("BEGIN");
           await lockCourseContentRelease(client, normalizedCourseId);
-          const moduleIds = normalizedReorderGroups.map(
-            (group) => group.moduleId
-          );
-          const orderedLessonIds = normalizedReorderGroups.flatMap(
-            (group) => group.lessonIds
-          );
-
-          if (
-            moduleIds.length === 0 ||
-            new Set(moduleIds).size !== moduleIds.length ||
-            new Set(orderedLessonIds).size !== orderedLessonIds.length
-          ) {
-            throw new Error("Invalid lesson order.");
+          const result = await reorderDraftLessons(client, {
+            courseId: normalizedCourseId,
+            groups: normalizedReorderGroups,
+          });
+          if (result.status === "stale") {
+            await rollbackTransaction(client);
+            return result;
           }
 
-          const modules = await client.query<{
-            course_publication_id: string;
-            id: string;
-            title: string;
-          }>(
-            `
-              select m.id, m.course_publication_id, m.title
-              from modules m
-              inner join course_publications cp on cp.id = m.course_publication_id
-              where m.course_id = $1 and m.id = any($2::uuid[]) and cp.status = 'draft'
-              for update
-            `,
-            [normalizedCourseId, moduleIds]
-          );
-
-          if (modules.rows.length !== moduleIds.length) {
-            throw new Error("Invalid lesson module.");
-          }
-
-          const coursePublicationId = modules.rows[0]?.course_publication_id;
-          if (
-            !coursePublicationId ||
-            modules.rows.some(
-              (module) => module.course_publication_id !== coursePublicationId
-            )
-          ) {
-            throw new Error("Invalid lesson publication.");
-          }
-
-          const expectedLessons = await client.query<{
-            id: string;
-            module_title: string;
-            sort_order: number;
-            title: string;
-          }>(
-            `
-              select l.id, l.title, l.sort_order, m.title as module_title
-              from lessons l
-              join modules m on m.id = l.module_id
-              where l.module_id = any($1::uuid[])
-              order by m.sort_order, l.sort_order
-              for update of l
-            `,
-            [moduleIds]
-          );
-
-          if (
-            !hasExactlyTheSameIds(
-              orderedLessonIds,
-              expectedLessons.rows.map((lesson) => lesson.id)
-            )
-          ) {
-            throw new Error("Invalid lesson order.");
-          }
-
-          const temporaryOrderBase = getTemporaryPositiveOrderBase(
-            expectedLessons.rows.map((lesson) => lesson.sort_order),
-            orderedLessonIds.length
-          );
-          for (let i = 0; i < orderedLessonIds.length; i++) {
-            const lessonId = orderedLessonIds[i];
-            await client.query(
-              "update lessons set sort_order = $1 where id = $2",
-              [temporaryOrderBase + i, lessonId]
-            );
-          }
-
-          for (const group of normalizedReorderGroups) {
-            for (let i = 0; i < group.lessonIds.length; i++) {
-              await client.query(
-                "update lessons set sort_order = $1, module_id = $3, updated_at = now() where id = $2",
-                [i + 1, group.lessonIds[i], group.moduleId]
-              );
-            }
-          }
-
-          const lessonTitleById = new Map(
-            expectedLessons.rows.map((lesson) => [lesson.id, lesson.title])
-          );
-          const moduleTitleById = new Map(
-            modules.rows.map((module) => [module.id, module.title])
-          );
-          const formatLessonOrder = (moduleId: string, lessonId: string) =>
-            `${moduleTitleById.get(moduleId) ?? "Módulo"} · ${lessonTitleById.get(lessonId) ?? lessonId}`;
           await audit({
             action: "lessons.reordered",
             actorUserId: session.user.id,
             client,
             metadata: {
               changes: {
-                order: {
-                  after: normalizedReorderGroups.flatMap((group) =>
-                    group.lessonIds.map((lessonId) =>
-                      formatLessonOrder(group.moduleId, lessonId)
-                    )
-                  ),
-                  before: expectedLessons.rows.map(
-                    (lesson) => `${lesson.module_title} · ${lesson.title}`
-                  ),
-                },
+                order: { after: result.after, before: result.before },
               },
               targetLabelAfter: "Conteúdo do Curso",
             },
@@ -1791,6 +1604,7 @@ export const reorderLessonsAction = async (
           });
           await client.query("COMMIT");
           revalidateAdmin();
+          return result;
         } catch (error) {
           await rollbackTransaction(client);
           throw error;
@@ -1802,9 +1616,11 @@ export const reorderLessonsAction = async (
       operation: "course_content.reorder_lessons",
       provider: "database",
     });
-    return { ok: true };
+    return outcome.status === "stale"
+      ? { message: REORDER_STALE_MESSAGE, ok: false, reason: "stale" }
+      : { ok: true };
   } catch {
-    return { message: REORDER_FAILURE_MESSAGE, ok: false };
+    return { message: REORDER_FAILURE_MESSAGE, ok: false, reason: "failed" };
   }
 };
 
