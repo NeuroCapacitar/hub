@@ -19,6 +19,8 @@ const dependencies = vi.hoisted(() => ({
   reorderLessons: vi.fn(),
   reorderModules: vi.fn(),
   toastError: vi.fn(),
+  toastLoading: vi.fn(() => "reorder-toast"),
+  toastSuccess: vi.fn(),
 }));
 
 vi.mock("@dnd-kit/core", () => ({
@@ -79,7 +81,13 @@ vi.mock("@hugeicons/react", () => ({ HugeiconsIcon: () => null }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: dependencies.refresh }),
 }));
-vi.mock("sonner", () => ({ toast: { error: dependencies.toastError } }));
+vi.mock("sonner", () => ({
+  toast: {
+    error: dependencies.toastError,
+    loading: dependencies.toastLoading,
+    success: dependencies.toastSuccess,
+  },
+}));
 vi.mock("@/features/admin/actions", () => ({
   reorderLessonsAction: dependencies.reorderLessons,
   reorderModulesAction: dependencies.reorderModules,
@@ -196,7 +204,8 @@ describe("CourseBuilderClient editability", () => {
     });
 
     expect(dependencies.toastError).toHaveBeenCalledWith(
-      "Não foi possível salvar a nova ordem. Tente novamente."
+      "Não foi possível salvar a nova ordem. Tente novamente.",
+      { id: "reorder-toast" }
     );
   });
 
@@ -234,9 +243,7 @@ describe("CourseBuilderClient editability", () => {
       dependencies.dndHandlers.onDragEnd?.(reorderEvent);
     });
 
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      "Salvando ordem…"
-    );
+    expect(dependencies.toastLoading).toHaveBeenCalledWith("Salvando ordem…");
 
     act(() => {
       dependencies.dndHandlers.onDragEnd?.(reorderEvent);
@@ -706,8 +713,9 @@ describe("CourseBuilderClient editability", () => {
           previousLessonIds: [lessonA.id, lessonB.id],
         },
       ]);
-      expect(container.querySelector('[role="status"]')?.textContent).toBe(
-        "Ordem salva."
+      expect(dependencies.toastSuccess).toHaveBeenCalledWith(
+        "Ordem do curso atualizada.",
+        { id: "reorder-toast" }
       );
     });
 
@@ -741,7 +749,9 @@ describe("CourseBuilderClient editability", () => {
       await dragLessonAOverB();
 
       expect(renderedLessonIds()).toEqual([lessonA.id, lessonB.id]);
-      expect(dependencies.toastError).toHaveBeenCalledWith("A ordem mudou.");
+      expect(dependencies.toastError).toHaveBeenCalledWith("A ordem mudou.", {
+        id: "reorder-toast",
+      });
       expect(dependencies.refresh).toHaveBeenCalledTimes(1);
     });
 
